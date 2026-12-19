@@ -1,0 +1,50 @@
+# Runs on push to main once the Cloud Build trigger exists (see renbaitter-terraform).
+# The Cloud Run job ireland-news-collector must already exist; this only updates its image.
+steps:
+  - id: unit-tests
+    name: golang:1.24-alpine
+    entrypoint: sh
+    args:
+      - -c
+      - |
+        set -eu
+        go vet ./...
+        go test -count=1 ./...
+
+  - id: docker-build
+    name: gcr.io/cloud-builders/docker
+    waitFor: ["unit-tests"]
+    args:
+      - build
+      - -t
+      - europe-west1-docker.pkg.dev/$PROJECT_ID/cloud-run-source-deploy/ireland-news-collector:$SHORT_SHA
+      - -t
+      - europe-west1-docker.pkg.dev/$PROJECT_ID/cloud-run-source-deploy/ireland-news-collector:latest
+      - .
+
+  - id: docker-push
+    name: gcr.io/cloud-builders/docker
+    waitFor: ["docker-build"]
+    args:
+      - push
+      - --all-tags
+      - europe-west1-docker.pkg.dev/$PROJECT_ID/cloud-run-source-deploy/ireland-news-collector
+
+  - id: deploy-job
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk
+    waitFor: ["docker-push"]
+    entrypoint: gcloud
+    args:
+      - run
+      - jobs
+      - update
+      - ireland-news-collector
+      - --region=europe-west1
+      - --image=europe-west1-docker.pkg.dev/$PROJECT_ID/cloud-run-source-deploy/ireland-news-collector:$SHORT_SHA
+
+images:
+  - europe-west1-docker.pkg.dev/$PROJECT_ID/cloud-run-source-deploy/ireland-news-collector:$SHORT_SHA
+  - europe-west1-docker.pkg.dev/$PROJECT_ID/cloud-run-source-deploy/ireland-news-collector:latest
+
+options:
+  logging: CLOUD_LOGGING_ONLY

@@ -1,0 +1,21 @@
+# Binaries & build outputs
+bin/
+dist/
+/collector
+*.exe
+*.out
+*.test
+
+# Environment & secret files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*credentials*.json
+*service-account*.json
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store

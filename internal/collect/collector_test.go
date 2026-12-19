@@ -1,0 +1,249 @@
+package collect
+
+import (
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/ayashiro/ireland-news-collector/internal/gemini"
+	"github.com/ayashiro/ireland-news-collector/internal/store"
+)
+
+type fakeGen struct {
+	results []*gemini.Result
+	errs    []error
+	prompts []string
+	calls   int
+}
+
+func (f *fakeGen) Generate(_ context.Context, prompt string) (*gemini.Result, error) {
+	i := f.calls
+	f.calls++
+	f.prompts = append(f.prompts, prompt)
+	var r *gemini.Result
+	var err error
+	if i < len(f.results) {
+		r = f.results[i]
+	}
+	if i < len(f.errs) {
+		err = f.errs[i]
+	}
+	return r, err
+}
+
+func (f *fakeGen) ResolveRedirect(_ context.Context, raw string) string {
+	if gemini.IsGroundingRedirect(raw) {
+		return "https://www.rte.ie/news/resolved/"
+	}
+	return raw
+}
+
+type fakeStore struct {
+	existing map[string]bool
+	recent   []store.Edition
+	created  []store.Edition
+	createFn func(store.Edition) error
+}
+
+func (s *fakeStore) EditionExists(_ context.Context, id string) (bool, error) {
+	return s.existing[id], nil
+}
+func (s *fakeStore) RecentEditions(_ context.Context, n int) ([]store.Edition, error) {
+	if len(s.recent) > n {
+		return s.recent[:n], nil
+	}
+	return s.recent, nil
+}
+func (s *fakeStore) CreateEdition(_ context.Context, e store.Edition) error {
+	if s.createFn != nil {
+		if err := s.createFn(e); err != nil {
+			return err
+		}
+	}
+	s.created = append(s.created, e)
+	return nil
+}
+
+var dublin, _ = time.LoadLocation("Europe/Dublin")
+
+// 07:30 in Dublin on 2026-12-19 (UTC+0 in winter).
+var morning = time.Date(2026, 12, 19, 7, 30, 0, 0, time.UTC)
+
+func newCollector(t *testing.T, gen Generator, st store.Store, dry bool) *Collector {
+	t.Helper()
+	c, err := New(gen, st, Options{
+		Provider: "gemini", Model: "gemini-helium",
+		PromptPath: "../../prompts/collector_ja.txt", Location: dublin,
+		MaxItems: 8, LookbackEditions: 4, MaxAttempts: 3, DryRun: dry,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+func result(text string, sources ...string) *gemini.Result {
+	r := &gemini.Result{Text: text, Usage: gemini.Usage{InputTokens: 100, OutputTokens: 50, ThinkingTokens: 20},
+		SearchQueries: []string{"ireland news"}}
+	for _, s := range sources {
+		r.Sources = append(r.Sources, gemini.Source{Title: "src", URI: s})
+	}
+	return r
+}
+
+func TestRunStoresVerifiedSortedItems(t *testing.T) {
+	text := "```json\n" + `{"items":[
+	 {"priority":3,"category":"event","source":"Irish Times","url":"https://www.irishtimes.com/a/?utm_source=x","headline":"週末イベント","lead":"ダブリンで冬祭り。","detail":"入場無料。"},
+	 {"priority":1,"category":"weather_warning","source":"Met Éireann","url":"https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc","headline":"強風警報","lead":"西部に黄色警報。","detail":"外出時は注意。"},
+	 {"priority":2,"category":"transport","source":"RTÉ","url":"https://made-up.example/news","headline":"バス運休","lead":"一部路線が運休。","detail":"代替便あり。"},
+	 {"priority":9,"category":"bogus","source":"","url":"","headline":"","lead":"見出しなし","detail":""}
+	]}` + "\n```"
+	gen := &fakeGen{results: []*gemini.Result{result(text, "https://irishtimes.com/a", "https://rte.ie/news/resolved")}}
+	st := &fakeStore{}
+	out, err := newCollector(t, gen, st, false).Run(context.Background(), morning)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.Written || len(st.created) != 1 {
+		t.Fatalf("expected one written edition, got %+v", out)
+	}
+	e := st.created[0]
+	if e.EditionID != "2026-12-19-am" || e.Status != store.StatusReady || e.Attempts != 1 {
+		t.Fatalf("unexpected edition header: %+v", e)
+	}
+	if len(e.Items) != 3 {
+		t.Fatalf("want 3 items (one without headline dropped), got %d", len(e.Items))
+	}
+	if e.Items[0].Category != store.CategoryWeatherWarning || e.Items[0].URL != "https://rte.ie/news/resolved" || !e.Items[0].URLVerified {
+		t.Errorf("first item should be the verified warning, got %+v", e.Items[0])
+	}
+	if e.Items[1].URL != "" || e.Items[1].URLVerified {
+		t.Errorf("ungrounded URL must be dropped, got %+v", e.Items[1])
+	}
+	if e.Items[2].URL != "https://irishtimes.com/a" || !e.Items[2].URLVerified {
+		t.Errorf("tracking params should be removed and URL verified, got %+v", e.Items[2])
+	}
+	if e.ThinkingTokens != 20 || e.InputTokens != 100 || e.ExpireAt.Sub(e.CreatedAt) != store.TTL {
+		t.Errorf("usage or TTL wrong: %+v", e)
+	}
+	if !e.WindowEnd.Equal(morning) || !e.WindowStart.Equal(morning.Add(-12*time.Hour)) {
+		t.Errorf("window wrong: %v - %v", e.WindowStart, e.WindowEnd)
+	}
+}
+
+func TestRunSkipsExistingEditionWithoutCallingModel(t *testing.T) {
+	gen := &fakeGen{}
+	st := &fakeStore{existing: map[string]bool{"2026-12-19-am": true}}
+	out, err := newCollector(t, gen, st, false).Run(context.Background(), morning)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !out.Skipped || gen.calls != 0 {
+		t.Fatalf("expected skip without model call, got %+v calls=%d", out, gen.calls)
+	}
+}
+
+func TestRunDropsPreviouslyPublishedURLsAndUsesPreviousWindow(t *testing.T) {
+	prevEnd := morning.Add(-11 * time.Hour)
+	st := &fakeStore{recent: []store.Edition{{
+		EditionID: "2026-12-18-pm", WindowEnd: prevEnd,
+		Items: []store.Item{{Headline: "前回の記事", URL: "https://rte.ie/old"}},
+	}}}
+	text := `{"items":[
+	 {"priority":1,"category":"living","source":"RTÉ","url":"https://www.rte.ie/old/","headline":"同じ記事","lead":"前回と同じ。","detail":""},
+	 {"priority":2,"category":"living","source":"RTÉ","url":"https://rte.ie/new","headline":"新しい記事","lead":"新しい話題。","detail":""},
+	 {"priority":2,"category":"living","source":"RTÉ","url":"https://rte.ie/new#top","headline":"重複","lead":"同じURL。","detail":""}
+	]}`
+	gen := &fakeGen{results: []*gemini.Result{result(text, "https://rte.ie/old", "https://rte.ie/new")}}
+	if _, err := newCollector(t, gen, st, false).Run(context.Background(), morning); err != nil {
+		t.Fatal(err)
+	}
+	e := st.created[0]
+	if len(e.Items) != 1 || e.Items[0].URL != "https://rte.ie/new" {
+		t.Fatalf("expected only the new article, got %+v", e.Items)
+	}
+	if !e.WindowStart.Equal(prevEnd) {
+		t.Errorf("window should start at previous end, got %v", e.WindowStart)
+	}
+	if !strings.Contains(gen.prompts[0], "前回の記事 (https://rte.ie/old)") {
+		t.Errorf("prompt should list previous items:\n%s", gen.prompts[0])
+	}
+}
+
+func TestRunRetriesInvalidOutputAndSumsUsage(t *testing.T) {
+	gen := &fakeGen{results: []*gemini.Result{
+		result("申し訳ありません、JSONではありません"),
+		result(`{"items":[]}`),
+	}}
+	st := &fakeStore{}
+	out, err := newCollector(t, gen, st, false).Run(context.Background(), morning)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Edition.Status != store.StatusEmpty || out.Edition.Attempts != 2 || out.Edition.InputTokens != 200 {
+		t.Fatalf("unexpected edition: %+v", out.Edition)
+	}
+}
+
+func TestRunFailsAfterMaxAttempts(t *testing.T) {
+	gen := &fakeGen{results: []*gemini.Result{result("x"), result("y"), result("z")}}
+	st := &fakeStore{}
+	if _, err := newCollector(t, gen, st, false).Run(context.Background(), morning); err == nil {
+		t.Fatal("expected error")
+	}
+	if gen.calls != 3 || len(st.created) != 0 {
+		t.Fatalf("calls=%d created=%d", gen.calls, len(st.created))
+	}
+}
+
+func TestRunDoesNotRetryAPIErrors(t *testing.T) {
+	gen := &fakeGen{errs: []error{errors.New("503")}}
+	if _, err := newCollector(t, gen, &fakeStore{}, false).Run(context.Background(), morning); err == nil {
+		t.Fatal("expected error")
+	}
+	if gen.calls != 1 {
+		t.Fatalf("API errors must not be retried in-process, calls=%d", gen.calls)
+	}
+}
+
+func TestRunDryRunDoesNotWrite(t *testing.T) {
+	gen := &fakeGen{results: []*gemini.Result{result(`{"items":[]}`)}}
+	st := &fakeStore{existing: map[string]bool{"2026-12-19-am": true}}
+	out, err := newCollector(t, gen, st, true).Run(context.Background(), morning)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Written || len(st.created) != 0 || out.Edition == nil {
+		t.Fatalf("dry run must build but not write: %+v", out)
+	}
+}
+
+func TestRunTreatsConcurrentCreateAsSkip(t *testing.T) {
+	gen := &fakeGen{results: []*gemini.Result{result(`{"items":[]}`)}}
+	st := &fakeStore{createFn: func(store.Edition) error { return store.ErrAlreadyExists }}
+	out, err := newCollector(t, gen, st, false).Run(context.Background(), morning)
+	if err != nil || !out.Skipped {
+		t.Fatalf("want skip, got %+v %v", out, err)
+	}
+}
+
+func TestParseResponse(t *testing.T) {
+	cases := map[string]bool{
+		`{"items":[]}`: true,
+		`前置き {"items":[{"headline":"a{b}"}]} 後`: true,
+		`{"foo":1}`:   false,
+		`not json`:    false,
+		`{"items": [`: false,
+	}
+	for in, ok := range cases {
+		_, err := parseResponse(in)
+		if (err == nil) != ok {
+			t.Errorf("parseResponse(%q) err=%v, want ok=%v", in, err, ok)
+		}
+	}
+}
