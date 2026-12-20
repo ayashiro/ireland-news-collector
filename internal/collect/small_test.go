@@ -14,10 +14,13 @@ func TestEditionID(t *testing.T) {
 		t    time.Time
 		want string
 	}{
-		{time.Date(2026, 12, 19, 7, 30, 0, 0, time.UTC), "2026-12-19-am"},
-		{time.Date(2026, 12, 19, 19, 30, 0, 0, time.UTC), "2026-12-19-pm"},
+		{time.Date(2026, 12, 19, 7, 0, 0, 0, time.UTC), "2026-12-19-am"},
+		{time.Date(2026, 12, 19, 13, 0, 0, 0, time.UTC), "2026-12-19-noon"},
+		{time.Date(2026, 12, 19, 19, 0, 0, 0, time.UTC), "2026-12-19-pm"},
 		// Summer time: 11:30 UTC is 12:30 IST in Dublin.
-		{time.Date(2026, 7, 1, 11, 30, 0, 0, time.UTC), "2026-07-01-pm"},
+		{time.Date(2026, 7, 1, 11, 30, 0, 0, time.UTC), "2026-07-01-noon"},
+		// Summer time: 17:30 UTC is 18:30 IST in Dublin.
+		{time.Date(2026, 7, 1, 17, 30, 0, 0, time.UTC), "2026-07-01-pm"},
 		// 23:30 UTC on Jun 30 is 00:30 on Jul 1 in Dublin.
 		{time.Date(2026, 6, 30, 23, 30, 0, 0, time.UTC), "2026-07-01-am"},
 	}

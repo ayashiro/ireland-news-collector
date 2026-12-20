@@ -4,7 +4,7 @@ A Cloud Run job that collects and summarizes everyday Ireland news in a single p
 
 ## How It Works
 
-1. Determines the edition ID in Dublin time (e.g., `2026-12-19-am`, or `-pm` at/after noon). If an edition with the same ID already exists, the job exits without calling the LLM.
+1. Determines the edition ID in Dublin time (e.g., `2026-12-19-am` before noon, `-noon` for 12:00–17:59, or `-pm` from 18:00). If an edition with the same ID already exists, the job exits without calling the LLM.
 2. Reads recent editions (default: 4 editions / 48 hours) to determine the target time window (from the previous end time up to now, capped at 24 hours) and collect previously published headlines and URLs.
 3. Calls Gemini once with the Google Search tool enabled to select and summarize up to 8 items, returned as JSON. If the response format is invalid, retries up to 3 times (API errors fail the job so Cloud Run's retry policy handles them).
 4. Resolves search redirect URLs to canonical article URLs and normalizes them (stripping tracking parameters such as `utm_*` and fragments). URLs not backed by search grounding (`groundingChunks`) are cleared and marked `urlVerified=false`. Previously published URLs and duplicates within the same run are removed.
@@ -47,7 +47,7 @@ FIRESTORE_ACCESS_TOKEN=$(gcloud auth print-access-token) go run ./cmd/collector
 
 ## Deployment
 
-Pushing to `main` triggers Cloud Build to run tests, build the container image, and update the `ireland-news-collector` Cloud Run job (`europe-west1`). The job, scheduler (7:30 and 19:30 Dublin time), service account, and IAM permissions are provisioned via `renbaitter-terraform`. Until the Cloud Build trigger and job exist, pushing will not deploy anything.
+Pushing to `main` triggers Cloud Build to run tests, build the container image, and update the `ireland-news-collector` Cloud Run job (`europe-west1`). The job, scheduler (7:00, 13:00, and 19:00 Dublin time), service account, and IAM permissions are provisioned via `renbaitter-terraform`. Until the Cloud Build trigger and job exist, pushing will not deploy anything.
 
 ## Notes
 

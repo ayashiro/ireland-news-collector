@@ -12,15 +12,19 @@ const DefaultWindow = 12 * time.Hour
 // maxWindow caps how far back a window may start after a gap (e.g. failed runs).
 const maxWindow = 24 * time.Hour
 
-// ID returns the edition ID for t in loc: the local date plus "am" (before noon) or "pm".
-// For example 2026-12-19 07:30 in Dublin becomes "2026-12-19-am".
+// ID returns the edition ID for t in loc: the local date plus "am" (00:00-11:59),
+// "noon" (12:00-17:59), or "pm" (18:00-23:59).
+// For example 2026-12-19 07:00 in Dublin becomes "2026-12-19-am".
 func ID(t time.Time, loc *time.Location) string {
 	local := t.In(loc)
-	half := "am"
-	if local.Hour() >= 12 {
-		half = "pm"
+	slot := "am"
+	switch {
+	case local.Hour() >= 18:
+		slot = "pm"
+	case local.Hour() >= 12:
+		slot = "noon"
 	}
-	return fmt.Sprintf("%s-%s", local.Format("2006-01-02"), half)
+	return fmt.Sprintf("%s-%s", local.Format("2006-01-02"), slot)
 }
 
 // Window returns the period the new edition covers. It starts where the previous
