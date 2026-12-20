@@ -1,55 +1,55 @@
 # ireland-news-collector
 
-アイルランドの生活ニュースを Gemini（Google 検索付き）で1回だけ集めて要約し、Firestore に「エディション」として保存する Cloud Run ジョブです。Bluesky と Threads のボットは、ここに保存された記事を読んで投稿します。ボットごとに LLM を呼ばないので、トークンの使用量が減ります。
+A Cloud Run job that collects and summarizes everyday Ireland news in a single pass using Gemini (with Google Search grounding) and saves the result as an "edition" in Firestore. The Bluesky and Threads bots read from these saved editions to post updates, avoiding per-bot LLM calls and reducing token usage.
 
-## 動き
+## How It Works
 
-1. Dublin 時間で、エディション ID（例: `2026-12-19-am`、正午以降は `-pm`）を決める。同じ ID が保存済みなら、LLM を呼ばずに終了する。
-2. 直近のエディション（既定は4つ、48時間分）を読み、対象期間（前回の終了時刻から今まで、最長24時間）と、投稿済みの見出し・URL を集める。
-3. Gemini を Google 検索ツール付きで1回呼び、最大8件を選んで要約させる。結果は JSON で受け取る。形式が不正なら最大3回まで呼び直す（API エラーはジョブを失敗させ、Cloud Run の再試行に任せる）。
-4. 検索結果のリダイレクト URL を記事 URL に変換して正規化する（`utm_*` などの計測用パラメータやフラグメントを除く）。検索の根拠（`groundingChunks`）にない URL は空にし、`urlVerified=false` にする。投稿済みの URL と、同じ回で重複した URL は除く。
-5. 見出し15文字、要点55文字、補足125文字に収める（書記素数とルーン数の両方で数える）。priority の順に並べ、`editions/{editionId}` に保存する。記事が0件なら `status: empty` で保存する。
+1. Determines the edition ID in Dublin time (e.g., `2026-12-19-am`, or `-pm` at/after noon). If an edition with the same ID already exists, the job exits without calling the LLM.
+2. Reads recent editions (default: 4 editions / 48 hours) to determine the target time window (from the previous end time up to now, capped at 24 hours) and collect previously published headlines and URLs.
+3. Calls Gemini once with the Google Search tool enabled to select and summarize up to 8 items, returned as JSON. If the response format is invalid, retries up to 3 times (API errors fail the job so Cloud Run's retry policy handles them).
+4. Resolves search redirect URLs to canonical article URLs and normalizes them (stripping tracking parameters such as `utm_*` and fragments). URLs not backed by search grounding (`groundingChunks`) are cleared and marked `urlVerified=false`. Previously published URLs and duplicates within the same run are removed.
+5. Enforces length limits—15 characters for headlines, 55 for summaries, and 125 for details (counted by both grapheme clusters and runes)—sorts items by `priority`, and saves the result to `editions/{editionId}`. If there are 0 items, saves with `status: empty`.
 
-保存する形式は [`internal/store/model.go`](internal/store/model.go) にあります。設計書の6章と同じです。
+The stored schema is defined in [`internal/store/model.go`](internal/store/model.go) and matches Section 6 of the design doc.
 
-## 環境変数
+## Environment Variables
 
-| 変数 | 既定値 | 説明 |
+| Variable | Default | Description |
 |---|---|---|
-| `GEMINI_API_KEY` | （必須） | Gemini API のキー |
-| `GCP_PROJECT_ID` | （必須、`DRY_RUN=true` なら省略可） | Firestore のプロジェクト |
-| `GEMINI_MODEL` | `gemini-helium` | 使うモデル |
-| `LLM_PROVIDER` | `gemini` | 今は `gemini` だけ対応 |
-| `FIRESTORE_DATABASE_ID` | `ireland-news` | 名前付きデータベース |
-| `TIMEZONE` | `Europe/Dublin` | エディション ID と対象期間の表示に使う |
-| `PROMPTS_DIR` | `prompts` | プロンプトのフォルダ（コンテナ内は `/prompts`） |
-| `MAX_ITEMS` | `8` | 1エディションの最大件数（1〜8） |
-| `LOOKBACK_EDITIONS` | `4` | 重複除外に使う過去エディション数 |
-| `THINKING_LEVEL` | `low` | `none` で指定しない |
-| `MAX_OUTPUT_TOKENS` | `32768` | 思考と出力の合計の上限 |
-| `LLM_TIMEOUT` | `120s` | 1回の API 呼び出しのタイムアウト |
-| `MAX_ATTEMPTS` | `3` | 形式不正時の再試行を含む呼び出し回数 |
-| `DRY_RUN` | `false` | `true` なら保存せず、結果をログに出す |
-| `FIRESTORE_ACCESS_TOKEN` | （なし） | ローカル実行用。Cloud Run ではメタデータサーバーのトークンを使う |
+| `GEMINI_API_KEY` | (required) | Gemini API key |
+| `GCP_PROJECT_ID` | (required; optional if `DRY_RUN=true`) | GCP project ID for Firestore |
+| `GEMINI_MODEL` | `gemini-helium` | Model to use |
+| `LLM_PROVIDER` | `gemini` | Currently only `gemini` is supported |
+| `FIRESTORE_DATABASE_ID` | `ireland-news` | Named Firestore database ID |
+| `TIMEZONE` | `Europe/Dublin` | Timezone used for edition IDs and target window display |
+| `PROMPTS_DIR` | `prompts` | Directory containing prompts (`/prompts` inside the container) |
+| `MAX_ITEMS` | `8` | Maximum number of items per edition (1–8) |
+| `LOOKBACK_EDITIONS` | `4` | Number of past editions used for deduplication |
+| `THINKING_LEVEL` | `low` | Set to `none` to omit |
+| `MAX_OUTPUT_TOKENS` | `32768` | Combined upper limit for thinking and output tokens |
+| `LLM_TIMEOUT` | `120s` | Timeout per API call |
+| `MAX_ATTEMPTS` | `3` | Total attempts including retries on malformed output |
+| `DRY_RUN` | `false` | If `true`, skips saving and logs the result instead |
+| `FIRESTORE_ACCESS_TOKEN` | (none) | For local runs; on Cloud Run, the metadata server token is used |
 
-## ローカルで試す
+## Running Locally
 
 ```sh
 go test ./...
 
-# Firestore を使わずに、Gemini の結果だけ確認する
+# Verify Gemini output only, without touching Firestore
 GEMINI_API_KEY=... DRY_RUN=true go run ./cmd/collector
 
-# 本番のデータベースから過去分を読んで確認する（書き込みはしない）
+# Read past editions from the production database without writing
 GEMINI_API_KEY=... GCP_PROJECT_ID=<project-id> DRY_RUN=true \
 FIRESTORE_ACCESS_TOKEN=$(gcloud auth print-access-token) go run ./cmd/collector
 ```
 
-## デプロイ
+## Deployment
 
-`main` に push すると、Cloud Build がテスト、イメージのビルド、ジョブ `ireland-news-collector`（europe-west1）の更新を行います。ジョブ、スケジューラ（Dublin 時間 7:30 と 19:30）、サービスアカウント、権限は `renbaitter-terraform` で作ります。Cloud Build のトリガーとジョブができるまでは、push しても何もデプロイされません。
+Pushing to `main` triggers Cloud Build to run tests, build the container image, and update the `ireland-news-collector` Cloud Run job (`europe-west1`). The job, scheduler (7:30 and 19:30 Dublin time), service account, and IAM permissions are provisioned via `renbaitter-terraform`. Until the Cloud Build trigger and job exist, pushing will not deploy anything.
 
-## 補足
+## Notes
 
-- Firestore は公式 SDK ではなく REST API で呼んでいます。依存ライブラリは `github.com/rivo/uniseg` だけです。
-- `gemini-helium` は公開されたばかりのモデルです。正確なモデル ID が違う場合は `GEMINI_MODEL` で変えてください。
+- Firestore is accessed via its REST API rather than the official SDK; the only external dependency is `github.com/rivo/uniseg`.
+- `gemini-helium` is a newly released model. If the exact model ID differs, override it via `GEMINI_MODEL`.
