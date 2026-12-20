@@ -269,11 +269,22 @@ func (c *Collector) buildItems(ctx context.Context, raws []rawItem, sources []ge
 		}
 
 		raw := strings.TrimSpace(r.URL)
+		resolvedFromGrounding := false
 		if gemini.IsGroundingRedirect(raw) {
-			raw = c.gen.ResolveRedirect(ctx, raw)
+			resolved := c.gen.ResolveRedirect(ctx, raw)
+			if resolved != raw && !gemini.IsGroundingRedirect(resolved) {
+				// A grounding redirect that resolves to an external URL proves it came
+				// from Google Search grounding even when the API omits groundingMetadata
+				// on JSON-only responses.
+				resolvedFromGrounding = true
+			}
+			raw = resolved
 		}
 		norm := urlnorm.Normalize(raw)
 		title, verified := grounded[norm]
+		if !verified && resolvedFromGrounding && norm != "" {
+			verified = true
+		}
 		if norm != "" && !verified {
 			log.Info("URL not in grounding sources; storing without URL", "index", i, "url", norm)
 		}

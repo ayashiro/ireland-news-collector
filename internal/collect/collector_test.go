@@ -232,6 +232,30 @@ func TestRunTreatsConcurrentCreateAsSkip(t *testing.T) {
 	}
 }
 
+func TestRunVerifiesResolvedGroundingRedirectWithoutMetadata(t *testing.T) {
+	text := `{"items":[
+	 {"priority":1,"category":"weather_warning","source":"Met Éireann","url":"https://vertexaisearch.cloud.google.com/grounding-api-redirect/abc","headline":"強風警報","lead":"西部に黄色警報。","detail":"外出時は注意。"},
+	 {"priority":2,"category":"transport","source":"RTÉ","url":"https://made-up.example/news","headline":"バス運休","lead":"一部路線が運休。","detail":"代替便あり。"}
+	]}`
+	// Simulate Gemini omitting groundingMetadata (no Sources) while still returning a grounding redirect URL.
+	gen := &fakeGen{results: []*gemini.Result{result(text)}}
+	st := &fakeStore{}
+	out, err := newCollector(t, gen, st, false).Run(context.Background(), morning)
+	if err != nil {
+		t.Fatal(err)
+	}
+	items := out.Edition.Items
+	if len(items) != 2 {
+		t.Fatalf("want 2 items, got %d", len(items))
+	}
+	if items[0].URL != "https://rte.ie/news/resolved" || !items[0].URLVerified {
+		t.Errorf("resolved grounding redirect should be verified, got %+v", items[0])
+	}
+	if items[1].URL != "" || items[1].URLVerified {
+		t.Errorf("ungrounded direct URL must still be dropped, got %+v", items[1])
+	}
+}
+
 func TestParseResponse(t *testing.T) {
 	cases := map[string]bool{
 		`{"items":[]}`: true,

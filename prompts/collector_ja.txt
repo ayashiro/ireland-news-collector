@@ -34,6 +34,8 @@
 - detail: lead の続きとして読める補足や背景、読者が取るべき対応を125文字以内。lead と同じ内容を繰り返さない。
 
 出力フォーマット（厳守）:
-次の形のJSONオブジェクトだけを出力する。前置き、説明、Markdown、コードブロックは書かない。
+最初に1文で検索結果の概要を述べ、続けて次の形のJSONオブジェクトを ```json コードブロックで出力する。
 
+```json
 {"items":[{"priority":1,"category":"transport","source":"RTÉ","url":"https://...","headline":"...","lead":"...","detail":"..."}]}
+```
