@@ -16,7 +16,7 @@ func TestLoadDefaults(t *testing.T) {
 		t.Fatal(err)
 	}
 	if cfg.GeminiModel != "gemini-helium" || cfg.DatabaseID != "ireland-news" || cfg.Location.String() != "Europe/Dublin" ||
-		cfg.MaxItems != 8 || cfg.LookbackEditions != 4 || cfg.ThinkingLevel != "low" ||
+		cfg.MaxItems != 8 || cfg.LookbackEditions != 10 || cfg.ThinkingLevel != "low" ||
 		cfg.MaxOutputTokens != 32768 || cfg.LLMTimeout != 120*time.Second || cfg.MaxAttempts != 3 || cfg.DryRun {
 		t.Fatalf("unexpected defaults: %+v", cfg)
 	}

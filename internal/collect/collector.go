@@ -83,10 +83,15 @@ func New(gen Generator, st store.Store, opts Options) (*Collector, error) {
 	return &Collector{gen: gen, store: st, opts: opts, tmpl: tmpl}, nil
 }
 
+// searchLookbackDays is how many days back the prompt asks Gemini to search.
+const searchLookbackDays = 3
+
 type promptData struct {
 	Date        string
 	WindowStart string
 	WindowEnd   string
+	SearchStart string
+	SearchEnd   string
 	MaxItems    int
 	Previous    []previousItem
 }
@@ -134,10 +139,15 @@ func (c *Collector) Run(ctx context.Context, now time.Time) (*Outcome, error) {
 		}
 	}
 
+	endLocal := end.In(c.opts.Location)
+	searchStart := endLocal.AddDate(0, 0, -searchLookbackDays)
+
 	prompt, err := c.renderPrompt(promptData{
 		Date:        now.In(c.opts.Location).Format("2006-01-02"),
 		WindowStart: start.In(c.opts.Location).Format("2006-01-02 15:04"),
-		WindowEnd:   end.In(c.opts.Location).Format("2006-01-02 15:04"),
+		WindowEnd:   endLocal.Format("2006-01-02 15:04"),
+		SearchStart: searchStart.Format("2006-01-02 15:04"),
+		SearchEnd:   endLocal.Format("2006-01-02 15:04"),
 		MaxItems:    c.opts.MaxItems,
 		Previous:    previous,
 	})
@@ -291,7 +301,7 @@ func (c *Collector) buildItems(ctx context.Context, raws []rawItem, sources []ge
 		if !verified {
 			norm = ""
 		}
-		if norm != "" && (seenURLs[norm] || thisRun[norm]) {
+		if norm != "" && ((!isMetEireannURL(norm) && seenURLs[norm]) || thisRun[norm]) {
 			log.Info("dropping item already published or repeated", "index", i, "url", norm)
 			continue
 		}
@@ -361,4 +371,16 @@ func nonNil(s []string) []string {
 		return []string{}
 	}
 	return s
+}
+
+// isMetEireannURL reports whether raw points to met.ie or one of its subdomains.
+// Met Éireann reuses the same URLs for updated forecasts and warnings, so past
+// editions must not block them.
+func isMetEireannURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "met.ie" || strings.HasSuffix(host, ".met.ie")
 }
