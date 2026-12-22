@@ -271,3 +271,55 @@ func TestParseResponse(t *testing.T) {
 		}
 	}
 }
+
+func TestRunUsesThreeDaySearchPeriodAndKeepsStoredWindow(t *testing.T) {
+	prevEnd := morning.Add(-6 * time.Hour)
+	st := &fakeStore{recent: []store.Edition{{
+		EditionID: "2026-12-18-pm", WindowEnd: prevEnd,
+	}}}
+	gen := &fakeGen{results: []*gemini.Result{result(`{"items":[]}`)}}
+	if _, err := newCollector(t, gen, st, false).Run(context.Background(), morning); err != nil {
+		t.Fatal(err)
+	}
+	wantSearch := "2026-12-16 07:30 から 2026-12-19 07:30"
+	if !strings.Contains(gen.prompts[0], wantSearch) {
+		t.Errorf("prompt should contain 3-day search period %q:\n%s", wantSearch, gen.prompts[0])
+	}
+	e := st.created[0]
+	if !e.WindowStart.Equal(prevEnd) || !e.WindowEnd.Equal(morning) {
+		t.Errorf("stored window must stay unchanged: got %v - %v, want %v - %v", e.WindowStart, e.WindowEnd, prevEnd, morning)
+	}
+}
+
+func TestRunExemptsMetEireannFromPastURLCheck(t *testing.T) {
+	st := &fakeStore{recent: []store.Edition{{
+		EditionID: "2026-12-18-pm",
+		WindowEnd: morning.Add(-11 * time.Hour),
+		Items: []store.Item{
+			{Headline: "前回の警報", URL: "https://met.ie/warnings-today.html"},
+			{Headline: "前回の予報", URL: "https://data.met.ie/forecast"},
+			{Headline: "別サイト", URL: "https://notmet.ie/news"},
+		},
+	}}}
+	text := `{"items":[
+	 {"priority":1,"category":"weather_warning","source":"Met Éireann","url":"https://www.met.ie/warnings-today.html","headline":"新しい強風警報","lead":"西部に新たな警報。","detail":"外出時は注意。"},
+	 {"priority":1,"category":"weather_warning","source":"Met Éireann","url":"https://met.ie/warnings-today.html#dup","headline":"同一実行の重複","lead":"同じURLの重複。","detail":""},
+	 {"priority":2,"category":"weather_warning","source":"Met Éireann","url":"https://data.met.ie/forecast","headline":"週末の天気","lead":"広く雨の見込み。","detail":"傘を用意。"},
+	 {"priority":3,"category":"living","source":"NotMet","url":"https://notmet.ie/news","headline":"別サイトの再掲","lead":"前回と同じ記事。","detail":""}
+	]}`
+	gen := &fakeGen{results: []*gemini.Result{result(text,
+		"https://met.ie/warnings-today.html",
+		"https://data.met.ie/forecast",
+		"https://notmet.ie/news",
+	)}}
+	if _, err := newCollector(t, gen, st, false).Run(context.Background(), morning); err != nil {
+		t.Fatal(err)
+	}
+	items := st.created[0].Items
+	if len(items) != 2 {
+		t.Fatalf("want 2 Met Éireann items (past non-met dropped, same-run met dup dropped), got %d: %+v", len(items), items)
+	}
+	if items[0].URL != "https://met.ie/warnings-today.html" || items[1].URL != "https://data.met.ie/forecast" {
+		t.Errorf("unexpected items: %+v", items)
+	}
+}

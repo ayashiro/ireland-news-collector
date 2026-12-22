@@ -60,7 +60,7 @@ func load(getenv func(string) string) (*Config, error) {
 		DatabaseID:       get("FIRESTORE_DATABASE_ID", "ireland-news"),
 		PromptsDir:       get("PROMPTS_DIR", "prompts"),
 		MaxItems:         intVar("MAX_ITEMS", 8, 1, 8),
-		LookbackEditions: intVar("LOOKBACK_EDITIONS", 4, 0, 20),
+		LookbackEditions: intVar("LOOKBACK_EDITIONS", 10, 0, 20),
 		ThinkingLevel:    strings.ToLower(get("THINKING_LEVEL", "low")),
 		MaxOutputTokens:  intVar("MAX_OUTPUT_TOKENS", 32768, 1024, 65536),
 		MaxAttempts:      intVar("MAX_ATTEMPTS", 3, 1, 5),
