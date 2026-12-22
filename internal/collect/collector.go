@@ -22,6 +22,7 @@ import (
 	"github.com/ayashiro/ireland-news-collector/internal/store"
 	"github.com/ayashiro/ireland-news-collector/internal/textlimit"
 	"github.com/ayashiro/ireland-news-collector/internal/urlnorm"
+	"github.com/ayashiro/ireland-news-collector/internal/validity"
 )
 
 // Generator is the part of the Gemini client the collector uses.
@@ -190,12 +191,30 @@ func (c *Collector) Run(ctx context.Context, now time.Time) (*Outcome, error) {
 		return nil, fmt.Errorf("no valid model output after %d attempts: %w", attempts, lastErr)
 	}
 
-	items := c.buildItems(ctx, raws, res.Sources, seenURLs)
+	items := c.buildItems(ctx, raws, res.Sources, seenURLs, now)
 
+	var maxValidUntil *time.Time
+	var statedCount, estimatedCount, defaultCount int
+	for _, it := range items {
+		if maxValidUntil == nil || it.ValidUntil.After(*maxValidUntil) {
+			t := it.ValidUntil
+			maxValidUntil = &t
+		}
+		switch it.ValidityBasis {
+		case validity.BasisStated:
+			statedCount++
+		case validity.BasisEstimated:
+			estimatedCount++
+		case validity.BasisDefault:
+			defaultCount++
+		}
+	}
+
+	createdAt := now.UTC()
 	ed := store.Edition{
 		EditionID:      id,
 		Status:         store.StatusReady,
-		CreatedAt:      now.UTC(),
+		CreatedAt:      createdAt,
 		WindowStart:    start.UTC(),
 		WindowEnd:      end.UTC(),
 		Provider:       c.opts.Provider,
@@ -206,7 +225,8 @@ func (c *Collector) Run(ctx context.Context, now time.Time) (*Outcome, error) {
 		SearchQueries:  nonNil(res.SearchQueries),
 		Attempts:       attempts,
 		Items:          items,
-		ExpireAt:       now.UTC().Add(store.TTL),
+		MaxValidUntil:  maxValidUntil,
+		ExpireAt:       validity.ExpireAt(createdAt, maxValidUntil, store.TTL),
 	}
 	if len(items) == 0 {
 		ed.Status = store.StatusEmpty
@@ -215,6 +235,7 @@ func (c *Collector) Run(ctx context.Context, now time.Time) (*Outcome, error) {
 	log.Info("edition built",
 		"editionId", id, "status", ed.Status, "items", len(items),
 		"verified", countVerified(items), "attempts", attempts,
+		"validityStated", statedCount, "validityEstimated", estimatedCount, "validityDefault", defaultCount,
 		"inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens,
 		"thinkingTokens", usage.ThinkingTokens, "searchQueries", len(res.SearchQueries))
 
@@ -249,7 +270,7 @@ var validCategories = map[string]bool{
 // URLs, marks a URL as verified only when it is among the grounding sources,
 // drops items already published or repeated in this run, enforces the length
 // limits, sorts by priority and keeps at most MaxItems.
-func (c *Collector) buildItems(ctx context.Context, raws []rawItem, sources []gemini.Source, seenURLs map[string]bool) []store.Item {
+func (c *Collector) buildItems(ctx context.Context, raws []rawItem, sources []gemini.Source, seenURLs map[string]bool, now time.Time) []store.Item {
 	log := c.opts.Logger
 	grounded := map[string]string{} // normalized URL -> source title
 	for _, s := range sources {
@@ -333,10 +354,13 @@ func (c *Collector) buildItems(ctx context.Context, raws []rawItem, sources []ge
 			}
 		}
 
+		validUntil, validityBasis := validity.Resolve(r.ValidUntil, r.ValidityBasis, now, c.opts.Location)
+
 		out = append(out, ranked{order: i, item: store.Item{
 			ID: id, Priority: int64(priority), Category: category, Source: source,
 			URL: norm, URLVerified: norm != "",
 			Headline: headline, Lead: lead, Detail: detail,
+			ValidUntil: validUntil, ValidityBasis: validityBasis,
 		}})
 	}
 

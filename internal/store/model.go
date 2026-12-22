@@ -42,8 +42,9 @@ type Edition struct {
 	ThinkingTokens int64     `firestore:"thinkingTokens" json:"thinkingTokens"`
 	SearchQueries  []string  `firestore:"searchQueries" json:"searchQueries"`
 	Attempts       int64     `firestore:"attempts" json:"attempts"`
-	Items          []Item    `firestore:"items" json:"items"`
-	ExpireAt       time.Time `firestore:"expireAt" json:"expireAt"`
+	Items          []Item     `firestore:"items" json:"items"`
+	MaxValidUntil  *time.Time `firestore:"maxValidUntil,omitempty" json:"maxValidUntil,omitempty"`
+	ExpireAt       time.Time  `firestore:"expireAt" json:"expireAt"`
 }
 
 // Item is one news entry inside an edition.
@@ -54,9 +55,11 @@ type Item struct {
 	Source      string `firestore:"source" json:"source"`
 	URL         string `firestore:"url" json:"url"` // normalized; "" when not verified
 	URLVerified bool   `firestore:"urlVerified" json:"urlVerified"`
-	Headline    string `firestore:"headline" json:"headline"` // <= 15 chars
-	Lead        string `firestore:"lead" json:"lead"`         // <= 55 chars
-	Detail      string `firestore:"detail" json:"detail"`     // <= 125 chars
+	Headline      string    `firestore:"headline" json:"headline"` // <= 15 chars
+	Lead          string    `firestore:"lead" json:"lead"`         // <= 55 chars
+	Detail        string    `firestore:"detail" json:"detail"`     // <= 125 chars
+	ValidUntil    time.Time `firestore:"validUntil,omitempty" json:"validUntil,omitempty"`
+	ValidityBasis string    `firestore:"validityBasis,omitempty" json:"validityBasis,omitempty"`
 }
 
 // ErrAlreadyExists is returned by CreateEdition when the edition already exists.
