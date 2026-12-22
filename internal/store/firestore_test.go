@@ -105,3 +105,60 @@ func TestFirestoreREST(t *testing.T) {
 		t.Errorf("want ErrAlreadyExists, got %v", err)
 	}
 }
+
+func TestCodecRoundTripWithValidity(t *testing.T) {
+	e := sampleEdition()
+	vu := time.Date(2026, 12, 29, 0, 0, 0, 0, time.UTC)
+	e.Items[0].ValidUntil = vu
+	e.Items[0].ValidityBasis = "stated"
+	e.MaxValidUntil = &vu
+
+	b, err := json.Marshal(encodeEdition(e))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"validUntil"`, `"validityBasis"`, `"maxValidUntil"`} {
+		if !strings.Contains(string(b), want) {
+			t.Fatalf("missing %s in wire format: %s", want, b)
+		}
+	}
+	var fields map[string]value
+	if err := json.Unmarshal(b, &fields); err != nil {
+		t.Fatal(err)
+	}
+	got, err := decodeEdition(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, e) {
+		t.Fatalf("round trip mismatch:\n got %+v\nwant %+v", got, e)
+	}
+}
+
+func TestCodecOmitsMaxValidUntilWhenEmptyAndDecodesLegacyEdition(t *testing.T) {
+	legacy := sampleEdition()
+	legacy.Items = nil
+	legacy.MaxValidUntil = nil
+	b, err := json.Marshal(encodeEdition(legacy))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(b), `"maxValidUntil"`) {
+		t.Fatalf("maxValidUntil must be omitted when empty: %s", b)
+	}
+
+	// Simulate an older stored edition without maxValidUntil, validUntil, or validityBasis.
+	old := sampleEdition()
+	oldFields := encodeEdition(old)
+	delete(oldFields, "maxValidUntil")
+	got, err := decodeEdition(oldFields)
+	if err != nil {
+		t.Fatalf("legacy edition decode failed: %v", err)
+	}
+	if got.MaxValidUntil != nil {
+		t.Errorf("expected nil MaxValidUntil for legacy edition, got %v", got.MaxValidUntil)
+	}
+	if !got.Items[0].ValidUntil.IsZero() || got.Items[0].ValidityBasis != "" {
+		t.Errorf("expected zero validity fields for legacy item, got %+v", got.Items[0])
+	}
+}

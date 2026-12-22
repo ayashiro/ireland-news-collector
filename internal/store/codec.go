@@ -44,7 +44,7 @@ func encodeEdition(e Edition) map[string]value {
 	}
 	items := make([]value, 0, len(e.Items))
 	for _, it := range e.Items {
-		items = append(items, mapV(map[string]value{
+		f := map[string]value{
 			"id":          strV(it.ID),
 			"priority":    intV(it.Priority),
 			"category":    strV(it.Category),
@@ -54,9 +54,16 @@ func encodeEdition(e Edition) map[string]value {
 			"headline":    strV(it.Headline),
 			"lead":        strV(it.Lead),
 			"detail":      strV(it.Detail),
-		}))
+		}
+		if !it.ValidUntil.IsZero() {
+			f["validUntil"] = timeV(it.ValidUntil)
+		}
+		if it.ValidityBasis != "" {
+			f["validityBasis"] = strV(it.ValidityBasis)
+		}
+		items = append(items, mapV(f))
 	}
-	return map[string]value{
+	edFields := map[string]value{
 		"editionId":      strV(e.EditionID),
 		"status":         strV(e.Status),
 		"createdAt":      timeV(e.CreatedAt),
@@ -72,6 +79,10 @@ func encodeEdition(e Edition) map[string]value {
 		"items":          arrV(items),
 		"expireAt":       timeV(e.ExpireAt),
 	}
+	if e.MaxValidUntil != nil && !e.MaxValidUntil.IsZero() {
+		edFields["maxValidUntil"] = timeV(*e.MaxValidUntil)
+	}
+	return edFields
 }
 
 func decodeEdition(f map[string]value) (Edition, error) {
@@ -90,6 +101,9 @@ func decodeEdition(f map[string]value) (Edition, error) {
 	e.ThinkingTokens = d.int("thinkingTokens")
 	e.Attempts = d.int("attempts")
 	e.ExpireAt = d.time("expireAt")
+	if t := d.time("maxValidUntil"); !t.IsZero() {
+		e.MaxValidUntil = &t
+	}
 	for _, v := range d.arr("searchQueries") {
 		if v.StringValue != nil {
 			e.SearchQueries = append(e.SearchQueries, *v.StringValue)
@@ -107,9 +121,11 @@ func decodeEdition(f map[string]value) (Edition, error) {
 			Source:      id.str("source"),
 			URL:         id.str("url"),
 			URLVerified: id.bool("urlVerified"),
-			Headline:    id.str("headline"),
-			Lead:        id.str("lead"),
-			Detail:      id.str("detail"),
+			Headline:      id.str("headline"),
+			Lead:          id.str("lead"),
+			Detail:        id.str("detail"),
+			ValidUntil:    id.time("validUntil"),
+			ValidityBasis: id.str("validityBasis"),
 		})
 	}
 	return e, err

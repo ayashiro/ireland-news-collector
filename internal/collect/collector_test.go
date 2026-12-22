@@ -1,6 +1,7 @@
 package collect
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -321,5 +322,88 @@ func TestRunExemptsMetEireannFromPastURLCheck(t *testing.T) {
 	}
 	if items[0].URL != "https://met.ie/warnings-today.html" || items[1].URL != "https://data.met.ie/forecast" {
 		t.Errorf("unexpected items: %+v", items)
+	}
+}
+
+func TestRunValidityHandlingMaxValidUntilExpireAtAndLogging(t *testing.T) {
+	text := `{"items":[
+	 {"priority":1,"category":"transport","source":"RTÉ","url":"https://rte.ie/long","headline":"長期工事","lead":"2か月続く工事。","detail":"迂回あり。","validUntil":"2027-02-20","validityBasis":"stated"},
+	 {"priority":2,"category":"living","source":"RTÉ","url":"https://rte.ie/past","headline":"過去日付","lead":"昨日までの案内。","detail":"補足。","validUntil":"2026-12-10","validityBasis":"estimated"},
+	 {"priority":3,"category":"event","source":"RTÉ","url":"https://rte.ie/badtype","headline":"型違い","lead":"数値やnullが入る。","detail":"補足。","validUntil":12345,"validityBasis":null},
+	 {"priority":4,"category":"other","source":"RTÉ","url":"https://rte.ie/badbasis","headline":"basis不正","lead":"日付は有効。","detail":"補足。","validUntil":"2026-12-25T15:00","validityBasis":999}
+	]}`
+	gen := &fakeGen{results: []*gemini.Result{result(text,
+		"https://rte.ie/long", "https://rte.ie/past", "https://rte.ie/badtype", "https://rte.ie/badbasis",
+	)}}
+	st := &fakeStore{}
+	var logBuf bytes.Buffer
+	c, err := New(gen, st, Options{
+		Provider: "gemini", Model: "gemini-helium",
+		PromptPath: "../../prompts/collector_ja.txt", Location: dublin,
+		MaxItems: 8, LookbackEditions: 10, MaxAttempts: 3, DryRun: false,
+		Logger: slog.New(slog.NewTextHandler(&logBuf, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := c.Run(context.Background(), morning)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(gen.prompts[0], "今日の日付（アイルランド時間）: 2026-12-19") {
+		t.Errorf("prompt must include today's Dublin date:\n%s", gen.prompts[0])
+	}
+	e := out.Edition
+	if e.Attempts != 1 {
+		t.Fatalf("wrong-typed validity fields must not trigger retries, attempts=%d", e.Attempts)
+	}
+	if len(e.Items) != 4 {
+		t.Fatalf("want 4 items (past date kept, wrong types fall back), got %d", len(e.Items))
+	}
+
+	wantLong := time.Date(2027, 2, 21, 0, 0, 0, 0, time.UTC)
+	if !e.Items[0].ValidUntil.Equal(wantLong) || e.Items[0].ValidityBasis != "stated" {
+		t.Errorf("item 0 validity = %v %q, want %v stated", e.Items[0].ValidUntil, e.Items[0].ValidityBasis, wantLong)
+	}
+	wantPast := time.Date(2026, 12, 11, 0, 0, 0, 0, time.UTC)
+	if !e.Items[1].ValidUntil.Equal(wantPast) || e.Items[1].ValidityBasis != "estimated" {
+		t.Errorf("item 1 past validity = %v %q, want %v estimated", e.Items[1].ValidUntil, e.Items[1].ValidityBasis, wantPast)
+	}
+	if !e.Items[2].ValidUntil.Equal(morning.Add(24*time.Hour)) || e.Items[2].ValidityBasis != "default" {
+		t.Errorf("item 2 default validity = %v %q", e.Items[2].ValidUntil, e.Items[2].ValidityBasis)
+	}
+	wantBadBasis := time.Date(2026, 12, 25, 15, 0, 0, 0, time.UTC)
+	if !e.Items[3].ValidUntil.Equal(wantBadBasis) || e.Items[3].ValidityBasis != "estimated" {
+		t.Errorf("item 3 bad-basis validity = %v %q, want %v estimated", e.Items[3].ValidUntil, e.Items[3].ValidityBasis, wantBadBasis)
+	}
+
+	if e.MaxValidUntil == nil || !e.MaxValidUntil.Equal(wantLong) {
+		t.Errorf("maxValidUntil = %v, want %v", e.MaxValidUntil, wantLong)
+	}
+	wantExpire := wantLong.Add(24 * time.Hour)
+	if !e.ExpireAt.Equal(wantExpire) {
+		t.Errorf("expireAt = %v, want %v", e.ExpireAt, wantExpire)
+	}
+
+	logs := logBuf.String()
+	for _, want := range []string{"validityStated=1", "validityEstimated=2", "validityDefault=1"} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("expected %q in logs:\n%s", want, logs)
+		}
+	}
+}
+
+func TestRunEmptyEditionOmitsMaxValidUntil(t *testing.T) {
+	gen := &fakeGen{results: []*gemini.Result{result(`{"items":[]}`)}}
+	st := &fakeStore{}
+	out, err := newCollector(t, gen, st, false).Run(context.Background(), morning)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.Edition.MaxValidUntil != nil {
+		t.Errorf("empty edition must not set MaxValidUntil, got %v", out.Edition.MaxValidUntil)
+	}
+	if !out.Edition.ExpireAt.Equal(morning.Add(store.TTL)) {
+		t.Errorf("empty edition expireAt = %v, want %v", out.Edition.ExpireAt, morning.Add(store.TTL))
 	}
 }

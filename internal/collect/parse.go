@@ -9,13 +9,15 @@ import (
 
 // rawItem is one item as the model returns it.
 type rawItem struct {
-	Priority int    `json:"priority"`
-	Category string `json:"category"`
-	Source   string `json:"source"`
-	URL      string `json:"url"`
-	Headline string `json:"headline"`
-	Lead     string `json:"lead"`
-	Detail   string `json:"detail"`
+	Priority      int             `json:"priority"`
+	Category      string          `json:"category"`
+	Source        string          `json:"source"`
+	URL           string          `json:"url"`
+	Headline      string          `json:"headline"`
+	Lead          string          `json:"lead"`
+	Detail        string          `json:"detail"`
+	ValidUntil    json.RawMessage `json:"validUntil"`
+	ValidityBasis json.RawMessage `json:"validityBasis"`
 }
 
 type rawResponse struct {
