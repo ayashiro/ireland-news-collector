@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -85,12 +86,38 @@ func (f *Firestore) RecentEditions(ctx context.Context, n int) ([]Edition, error
 	if n <= 0 {
 		return nil, nil
 	}
-	q := map[string]any{"structuredQuery": map[string]any{
+	return f.queryEditions(ctx, map[string]any{
 		"from":    []any{map[string]any{"collectionId": editionsCollection}},
 		"orderBy": []any{map[string]any{"field": map[string]any{"fieldPath": "createdAt"}, "direction": "DESCENDING"}},
 		"limit":   n,
-	}}
-	status, body, err := f.do(ctx, http.MethodPost, f.baseURL+":runQuery", q)
+	})
+}
+
+// maxActiveEditions bounds ActiveEditions (90 days x 3 editions a day, rounded up).
+const maxActiveEditions = 300
+
+// ActiveEditions implements Store. Firestore must order by the filtered field, so
+// the result is sorted here.
+func (f *Firestore) ActiveEditions(ctx context.Context, now time.Time) ([]Edition, error) {
+	field := map[string]any{"fieldPath": "maxValidUntil"}
+	editions, err := f.queryEditions(ctx, map[string]any{
+		"from": []any{map[string]any{"collectionId": editionsCollection}},
+		"where": map[string]any{"fieldFilter": map[string]any{
+			"field": field, "op": "GREATER_THAN",
+			"value": map[string]any{"timestampValue": now.UTC().Format(time.RFC3339Nano)},
+		}},
+		"orderBy": []any{map[string]any{"field": field, "direction": "ASCENDING"}},
+		"limit":   maxActiveEditions,
+	})
+	if err != nil {
+		return nil, err
+	}
+	sort.SliceStable(editions, func(a, b int) bool { return editions[a].CreatedAt.After(editions[b].CreatedAt) })
+	return editions, nil
+}
+
+func (f *Firestore) queryEditions(ctx context.Context, query map[string]any) ([]Edition, error) {
+	status, body, err := f.do(ctx, http.MethodPost, f.baseURL+":runQuery", map[string]any{"structuredQuery": query})
 	if err != nil {
 		return nil, err
 	}

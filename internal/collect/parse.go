@@ -18,16 +18,34 @@ type rawItem struct {
 	Detail        string          `json:"detail"`
 	ValidUntil    json.RawMessage `json:"validUntil"`
 	ValidityBasis json.RawMessage `json:"validityBasis"`
+	KeyDate       json.RawMessage `json:"keyDate"`
+	Replaces      []string        `json:"replaces"`
+	FollowUps     []rawFollowUp   `json:"followUps"`
+}
+
+// rawFollowUp is a later period of an item.
+type rawFollowUp struct {
+	Headline string          `json:"headline"`
+	Lead     string          `json:"lead"`
+	Detail   string          `json:"detail"`
+	KeyDate  json.RawMessage `json:"keyDate"`
+}
+
+// rawDuplicate says that the active topic Ref repeats the active topic Keep.
+type rawDuplicate struct {
+	Ref  string `json:"ref"`
+	Keep string `json:"keep"`
 }
 
 type rawResponse struct {
-	Items *[]rawItem `json:"items"`
+	Items      *[]rawItem     `json:"items"`
+	Duplicates []rawDuplicate `json:"duplicates"`
 }
 
 // parseResponse extracts the JSON object from the model text. It accepts a bare
 // object, an object inside ```json fences, or an object surrounded by prose.
 // An object without an "items" array is a format error; an empty array is valid.
-func parseResponse(text string) ([]rawItem, error) {
+func parseResponse(text string) (*rawResponse, error) {
 	obj := extractJSONObject(text)
 	if obj == "" {
 		return nil, errors.New("no JSON object in model output")
@@ -39,7 +57,7 @@ func parseResponse(text string) ([]rawItem, error) {
 	if r.Items == nil {
 		return nil, errors.New(`model output has no "items" array`)
 	}
-	return *r.Items, nil
+	return &r, nil
 }
 
 // extractJSONObject returns the first balanced {...} block in s, ignoring braces
