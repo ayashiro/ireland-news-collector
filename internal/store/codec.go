@@ -37,6 +37,17 @@ func mapV(f map[string]value) value {
 	return value{MapValue: &mapValue{Fields: f}}
 }
 
+func keyDateV(kd KeyDate) value {
+	f := map[string]value{"kind": strV(kd.Kind)}
+	if kd.Start != "" {
+		f["start"] = strV(kd.Start)
+	}
+	if kd.End != "" {
+		f["end"] = strV(kd.End)
+	}
+	return mapV(f)
+}
+
 func encodeEdition(e Edition) map[string]value {
 	queries := make([]value, 0, len(e.SearchQueries))
 	for _, q := range e.SearchQueries {
@@ -61,6 +72,25 @@ func encodeEdition(e Edition) map[string]value {
 		if it.ValidityBasis != "" {
 			f["validityBasis"] = strV(it.ValidityBasis)
 		}
+		if it.KeyDate != nil {
+			f["keyDate"] = keyDateV(*it.KeyDate)
+		}
+		if len(it.FollowUps) > 0 {
+			followUps := make([]value, 0, len(it.FollowUps))
+			for _, fu := range it.FollowUps {
+				m := map[string]value{
+					"headline":   strV(fu.Headline),
+					"lead":       strV(fu.Lead),
+					"detail":     strV(fu.Detail),
+					"validUntil": timeV(fu.ValidUntil),
+				}
+				if fu.KeyDate != nil {
+					m["keyDate"] = keyDateV(*fu.KeyDate)
+				}
+				followUps = append(followUps, mapV(m))
+			}
+			f["followUps"] = arrV(followUps)
+		}
 		items = append(items, mapV(f))
 	}
 	edFields := map[string]value{
@@ -81,6 +111,13 @@ func encodeEdition(e Edition) map[string]value {
 	}
 	if e.MaxValidUntil != nil && !e.MaxValidUntil.IsZero() {
 		edFields["maxValidUntil"] = timeV(*e.MaxValidUntil)
+	}
+	if len(e.Retired) > 0 {
+		retired := make([]value, 0, len(e.Retired))
+		for _, key := range e.Retired {
+			retired = append(retired, strV(key))
+		}
+		edFields["retired"] = arrV(retired)
 	}
 	return edFields
 }
@@ -109,23 +146,30 @@ func decodeEdition(f map[string]value) (Edition, error) {
 			e.SearchQueries = append(e.SearchQueries, *v.StringValue)
 		}
 	}
+	for _, v := range d.arr("retired") {
+		if v.StringValue != nil {
+			e.Retired = append(e.Retired, *v.StringValue)
+		}
+	}
 	for i, v := range d.arr("items") {
 		if v.MapValue == nil {
 			return e, fmt.Errorf("items[%d] is not a map", i)
 		}
 		id := decoder{f: v.MapValue.Fields, err: &err}
 		e.Items = append(e.Items, Item{
-			ID:          id.str("id"),
-			Priority:    id.int("priority"),
-			Category:    id.str("category"),
-			Source:      id.str("source"),
-			URL:         id.str("url"),
-			URLVerified: id.bool("urlVerified"),
+			ID:            id.str("id"),
+			Priority:      id.int("priority"),
+			Category:      id.str("category"),
+			Source:        id.str("source"),
+			URL:           id.str("url"),
+			URLVerified:   id.bool("urlVerified"),
 			Headline:      id.str("headline"),
 			Lead:          id.str("lead"),
 			Detail:        id.str("detail"),
 			ValidUntil:    id.time("validUntil"),
 			ValidityBasis: id.str("validityBasis"),
+			KeyDate:       id.keyDate("keyDate"),
+			FollowUps:     id.followUps("followUps"),
 		})
 	}
 	return e, err
@@ -197,6 +241,38 @@ func (d decoder) time(k string) time.Time {
 		d.fail(k, "timestamp")
 	}
 	return t
+}
+
+func (d decoder) keyDate(k string) *KeyDate {
+	v, ok := d.f[k]
+	if !ok || v.NullValue != nil {
+		return nil
+	}
+	if v.MapValue == nil {
+		d.fail(k, "map")
+		return nil
+	}
+	kd := decoder{f: v.MapValue.Fields, err: d.err}
+	return &KeyDate{Kind: kd.str("kind"), Start: kd.str("start"), End: kd.str("end")}
+}
+
+func (d decoder) followUps(k string) []FollowUp {
+	var out []FollowUp
+	for _, v := range d.arr(k) {
+		if v.MapValue == nil {
+			d.fail(k, "array of maps")
+			return nil
+		}
+		fd := decoder{f: v.MapValue.Fields, err: d.err}
+		out = append(out, FollowUp{
+			Headline:   fd.str("headline"),
+			Lead:       fd.str("lead"),
+			Detail:     fd.str("detail"),
+			ValidUntil: fd.time("validUntil"),
+			KeyDate:    fd.keyDate("keyDate"),
+		})
+	}
+	return out
 }
 
 func (d decoder) arr(k string) []value {

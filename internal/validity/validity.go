@@ -45,9 +45,7 @@ func Resolve(rawUntil, rawBasis json.RawMessage, now time.Time, loc *time.Locati
 	if !ok {
 		return nowUTC.Add(DefaultTTL), BasisDefault
 	}
-	if maxUntil := nowUTC.Add(MaxTTL); validUntil.After(maxUntil) {
-		validUntil = maxUntil
-	}
+	validUntil = Cap(validUntil, now)
 
 	basis := BasisEstimated
 	if basisStr, ok := parseJSONString(rawBasis); ok {
@@ -59,6 +57,14 @@ func Resolve(rawUntil, rawBasis json.RawMessage, now time.Time, loc *time.Locati
 		}
 	}
 	return validUntil, basis
+}
+
+// Cap limits until to now+MaxTTL.
+func Cap(until, now time.Time) time.Time {
+	if maxUntil := now.UTC().Add(MaxTTL); until.After(maxUntil) {
+		return maxUntil
+	}
+	return until
 }
 
 // ExpireAt returns the later of createdAt+defaultTTL and maxValidUntil+24h

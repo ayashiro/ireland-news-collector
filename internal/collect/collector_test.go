@@ -44,10 +44,12 @@ func (f *fakeGen) ResolveRedirect(_ context.Context, raw string) string {
 }
 
 type fakeStore struct {
-	existing map[string]bool
-	recent   []store.Edition
-	created  []store.Edition
-	createFn func(store.Edition) error
+	existing  map[string]bool
+	recent    []store.Edition
+	active    []store.Edition
+	created   []store.Edition
+	activeErr error
+	createFn  func(store.Edition) error
 }
 
 func (s *fakeStore) EditionExists(_ context.Context, id string) (bool, error) {
@@ -58,6 +60,9 @@ func (s *fakeStore) RecentEditions(_ context.Context, n int) ([]store.Edition, e
 		return s.recent[:n], nil
 	}
 	return s.recent, nil
+}
+func (s *fakeStore) ActiveEditions(context.Context, time.Time) ([]store.Edition, error) {
+	return s.active, s.activeErr
 }
 func (s *fakeStore) CreateEdition(_ context.Context, e store.Edition) error {
 	if s.createFn != nil {
@@ -405,5 +410,27 @@ func TestRunEmptyEditionOmitsMaxValidUntil(t *testing.T) {
 	}
 	if !out.Edition.ExpireAt.Equal(morning.Add(store.TTL)) {
 		t.Errorf("empty edition expireAt = %v, want %v", out.Edition.ExpireAt, morning.Add(store.TTL))
+	}
+}
+
+func TestRunKeyDateSetsValidUntilAndDropsUnmentionedDates(t *testing.T) {
+	text := `{"items":[
+	 {"priority":1,"category":"living","source":"RTÉ","url":"https://rte.ie/bank","headline":"銀行窓口が休業","lead":"窓口は12月25日〜29日に休業。","detail":"ATMは使えます。","keyDate":{"kind":"closure","start":"2026-12-25","end":"2026-12-29"},"validUntil":"2027-01-01","validityBasis":"estimated"},
+	 {"priority":2,"category":"living","source":"RTÉ","url":"https://rte.ie/guess","headline":"銀行の営業時間","lead":"窓口は12月25日〜29日に休業。","detail":"ATMは使えます。","keyDate":{"kind":"deadline","end":"2027-01-01"},"validUntil":"2027-01-01","validityBasis":"estimated"}
+	]}`
+	gen := &fakeGen{results: []*gemini.Result{result(text, "https://rte.ie/bank", "https://rte.ie/guess")}}
+	out, err := newCollector(t, gen, &fakeStore{}, true).Run(context.Background(), morning)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bank, guess := out.Edition.Items[0], out.Edition.Items[1]
+	if bank.KeyDate == nil || *bank.KeyDate != (store.KeyDate{Kind: "closure", Start: "2026-12-25", End: "2026-12-29"}) {
+		t.Errorf("bank key date = %+v", bank.KeyDate)
+	}
+	if want := time.Date(2026, 12, 30, 0, 0, 0, 0, time.UTC); !bank.ValidUntil.Equal(want) || bank.ValidityBasis != "stated" {
+		t.Errorf("bank validity = %v %q, want %v stated", bank.ValidUntil, bank.ValidityBasis, want)
+	}
+	if guess.KeyDate != nil || guess.ValidityBasis != "estimated" {
+		t.Errorf("guessed date must not be shown: %+v %q", guess.KeyDate, guess.ValidityBasis)
 	}
 }

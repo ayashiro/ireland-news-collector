@@ -87,6 +87,9 @@ func New(gen Generator, st store.Store, opts Options) (*Collector, error) {
 // searchLookbackDays is how many days back the prompt asks Gemini to search.
 const searchLookbackDays = 3
 
+// maxFollowUps bounds how many later periods an item may carry, matching the prompt.
+const maxFollowUps = 3
+
 type promptData struct {
 	Date        string
 	WindowStart string
@@ -95,6 +98,7 @@ type promptData struct {
 	SearchEnd   string
 	MaxItems    int
 	Previous    []previousItem
+	Active      []*activeItem
 }
 
 type previousItem struct {
@@ -140,6 +144,17 @@ func (c *Collector) Run(ctx context.Context, now time.Time) (*Outcome, error) {
 		}
 	}
 
+	activeEditions, err := c.store.ActiveEditions(ctx, now)
+	if err != nil {
+		return nil, err
+	}
+	active := activeItems(activeEditions, now, c.opts.Location)
+	for _, a := range active {
+		if a.URL != "" {
+			seenURLs[a.URL] = true
+		}
+	}
+
 	endLocal := end.In(c.opts.Location)
 	searchStart := endLocal.AddDate(0, 0, -searchLookbackDays)
 
@@ -151,6 +166,7 @@ func (c *Collector) Run(ctx context.Context, now time.Time) (*Outcome, error) {
 		SearchEnd:   endLocal.Format("2006-01-02 15:04"),
 		MaxItems:    c.opts.MaxItems,
 		Previous:    previous,
+		Active:      active,
 	})
 	if err != nil {
 		return nil, err
@@ -159,7 +175,7 @@ func (c *Collector) Run(ctx context.Context, now time.Time) (*Outcome, error) {
 	var (
 		usage    gemini.Usage
 		attempts int64
-		raws     []rawItem
+		parsed   *rawResponse
 		res      *gemini.Result
 		lastErr  error
 	)
@@ -178,27 +194,28 @@ func (c *Collector) Run(ctx context.Context, now time.Time) (*Outcome, error) {
 			log.Warn("model returned no usable text; retrying", "attempt", attempts, "error", genErr)
 			continue
 		}
-		items, parseErr := parseResponse(r.Text)
+		p, parseErr := parseResponse(r.Text)
 		if parseErr != nil {
 			lastErr = parseErr
 			log.Warn("model output was not valid; retrying", "attempt", attempts, "error", parseErr)
 			continue
 		}
-		raws, res, lastErr = items, r, nil
+		parsed, res, lastErr = p, r, nil
 		break
 	}
 	if res == nil {
 		return nil, fmt.Errorf("no valid model output after %d attempts: %w", attempts, lastErr)
 	}
 
-	items := c.buildItems(ctx, raws, res.Sources, seenURLs, now)
+	items, replaces := c.buildItems(ctx, *parsed.Items, res.Sources, seenURLs, active, now)
+	retiredItems := retirements(active, items, replaces, parsed.Duplicates, now)
 
 	var maxValidUntil *time.Time
-	var statedCount, estimatedCount, defaultCount int
+	var statedCount, estimatedCount, defaultCount, keyDateCount int
 	for _, it := range items {
-		if maxValidUntil == nil || it.ValidUntil.After(*maxValidUntil) {
-			t := it.ValidUntil
-			maxValidUntil = &t
+		maxValidUntil = later(maxValidUntil, it.LastValidUntil())
+		if it.KeyDate != nil {
+			keyDateCount++
 		}
 		switch it.ValidityBasis {
 		case validity.BasisStated:
@@ -208,6 +225,15 @@ func (c *Collector) Run(ctx context.Context, now time.Time) (*Outcome, error) {
 		case validity.BasisDefault:
 			defaultCount++
 		}
+	}
+
+	var retired []string
+	for _, a := range retiredItems {
+		log.Info("retiring active item", "ref", a.Ref, "headline", a.Headline, "copies", a.copies)
+		retired = append(retired, a.copies...)
+		// Readers load editions by maxValidUntil. This edition must stay loaded for as
+		// long as the items it hides, or they would come back.
+		maxValidUntil = later(maxValidUntil, a.lastEnd)
 	}
 
 	createdAt := now.UTC()
@@ -226,6 +252,7 @@ func (c *Collector) Run(ctx context.Context, now time.Time) (*Outcome, error) {
 		Attempts:       attempts,
 		Items:          items,
 		MaxValidUntil:  maxValidUntil,
+		Retired:        retired,
 		ExpireAt:       validity.ExpireAt(createdAt, maxValidUntil, store.TTL),
 	}
 	if len(items) == 0 {
@@ -235,7 +262,7 @@ func (c *Collector) Run(ctx context.Context, now time.Time) (*Outcome, error) {
 	log.Info("edition built",
 		"editionId", id, "status", ed.Status, "items", len(items),
 		"verified", countVerified(items), "attempts", attempts,
-		"validityStated", statedCount, "validityEstimated", estimatedCount, "validityDefault", defaultCount,
+		"validityStated", statedCount, "validityEstimated", estimatedCount, "validityDefault", defaultCount, "keyDates", keyDateCount, "active", len(active), "retired", len(retiredItems),
 		"inputTokens", usage.InputTokens, "outputTokens", usage.OutputTokens,
 		"thinkingTokens", usage.ThinkingTokens, "searchQueries", len(res.SearchQueries))
 
@@ -269,8 +296,9 @@ var validCategories = map[string]bool{
 // buildItems turns model items into stored items: it resolves and normalizes
 // URLs, marks a URL as verified only when it is among the grounding sources,
 // drops items already published or repeated in this run, enforces the length
-// limits, sorts by priority and keeps at most MaxItems.
-func (c *Collector) buildItems(ctx context.Context, raws []rawItem, sources []gemini.Source, seenURLs map[string]bool, now time.Time) []store.Item {
+// limits, sorts by priority and keeps at most MaxItems. It also returns, by item
+// ID, the refs of the active topics each item replaces.
+func (c *Collector) buildItems(ctx context.Context, raws []rawItem, sources []gemini.Source, seenURLs map[string]bool, active []*activeItem, now time.Time) ([]store.Item, map[string][]string) {
 	log := c.opts.Logger
 	grounded := map[string]string{} // normalized URL -> source title
 	for _, s := range sources {
@@ -278,6 +306,12 @@ func (c *Collector) buildItems(ctx context.Context, raws []rawItem, sources []ge
 			grounded[n] = s.Title
 		}
 	}
+
+	activeRefs := map[string]bool{}
+	for _, a := range active {
+		activeRefs[a.Ref] = true
+	}
+	replaces := map[string][]string{}
 
 	type ranked struct {
 		item  store.Item
@@ -322,18 +356,17 @@ func (c *Collector) buildItems(ctx context.Context, raws []rawItem, sources []ge
 		if !verified {
 			norm = ""
 		}
-		if norm != "" && ((!isMetEireannURL(norm) && seenURLs[norm]) || thisRun[norm]) {
+		var refs []string
+		for _, ref := range r.Replaces {
+			if activeRefs[ref] {
+				refs = append(refs, ref)
+			}
+		}
+		// A page may be updated in place, so an item that replaces an active one may
+		// reuse a published URL.
+		if norm != "" && ((len(refs) == 0 && !isMetEireannURL(norm) && seenURLs[norm]) || thisRun[norm]) {
 			log.Info("dropping item already published or repeated", "index", i, "url", norm)
 			continue
-		}
-
-		id := urlnorm.ItemID(norm, headline)
-		if seenIDs[id] {
-			continue
-		}
-		seenIDs[id] = true
-		if norm != "" {
-			thisRun[norm] = true
 		}
 
 		category := strings.ToLower(strings.TrimSpace(r.Category))
@@ -355,13 +388,42 @@ func (c *Collector) buildItems(ctx context.Context, raws []rawItem, sources []ge
 		}
 
 		validUntil, validityBasis := validity.Resolve(r.ValidUntil, r.ValidityBasis, now, c.opts.Location)
+		keyDate, keyDateEnd, err := validity.ResolveKeyDate(r.KeyDate, headline+"\n"+lead+"\n"+detail, c.opts.Location)
+		if err != nil {
+			log.Warn("storing item without key date", "index", i, "error", err)
+		}
+		var prevEnd time.Time
+		if !keyDateEnd.IsZero() {
+			// The item stays listed exactly as long as the date shown on it.
+			prevEnd = validity.Cap(keyDateEnd, now)
+			validUntil, validityBasis = prevEnd, validity.BasisStated
+		}
+		followUps := c.buildFollowUps(i, r.FollowUps, prevEnd, now)
 
-		out = append(out, ranked{order: i, item: store.Item{
-			ID: id, Priority: int64(priority), Category: category, Source: source,
+		it := store.Item{
+			Priority: int64(priority), Category: category, Source: source,
 			URL: norm, URLVerified: norm != "",
 			Headline: headline, Lead: lead, Detail: detail,
 			ValidUntil: validUntil, ValidityBasis: validityBasis,
-		}})
+			KeyDate: keyDate, FollowUps: followUps,
+		}
+		promoteUnendedPeriod(&it, now)
+		if len(it.FollowUps) > maxFollowUps {
+			log.Warn("dropping extra follow-ups beyond limit", "index", i, "limit", maxFollowUps, "dropped", len(it.FollowUps)-maxFollowUps)
+			it.FollowUps = it.FollowUps[:maxFollowUps]
+		}
+
+		it.ID = urlnorm.ItemID(norm, it.Headline)
+		if seenIDs[it.ID] {
+			continue
+		}
+		seenIDs[it.ID] = true
+		if norm != "" {
+			thisRun[norm] = true
+		}
+		replaces[it.ID] = refs
+
+		out = append(out, ranked{order: i, item: it})
 	}
 
 	sort.SliceStable(out, func(a, b int) bool {
@@ -377,7 +439,56 @@ func (c *Collector) buildItems(ctx context.Context, raws []rawItem, sources []ge
 	for _, r := range out {
 		items = append(items, r.item)
 	}
-	return items
+	return items, replaces
+}
+
+// buildFollowUps validates the later periods of item index. Each needs a stated
+// end after the period before it, because that end is what triggers the switch.
+func (c *Collector) buildFollowUps(index int, raws []rawFollowUp, prevEnd, now time.Time) []store.FollowUp {
+	var out []store.FollowUp
+	for _, r := range raws {
+		headline, _ := textlimit.Fit(r.Headline, textlimit.Headline)
+		lead, _ := textlimit.Fit(r.Lead, textlimit.Lead)
+		detail, _ := textlimit.Fit(r.Detail, textlimit.Detail)
+		keyDate, end, err := validity.ResolveKeyDate(r.KeyDate, headline+"\n"+lead+"\n"+detail, c.opts.Location)
+		end = validity.Cap(end, now)
+		if err != nil || headline == "" || lead == "" || prevEnd.IsZero() || !end.After(prevEnd) {
+			c.opts.Logger.Warn("dropping follow-up without text or a later end date", "index", index, "headline", headline, "error", err)
+			continue
+		}
+		out = append(out, store.FollowUp{Headline: headline, Lead: lead, Detail: detail, ValidUntil: end, KeyDate: keyDate})
+		prevEnd = end
+	}
+	return out
+}
+
+// promoteUnendedPeriod advances it to its first period ending after now when
+// the initial period has already ended and a later follow-up is still active.
+func promoteUnendedPeriod(it *store.Item, now time.Time) {
+	if it.ValidUntil.After(now) {
+		return
+	}
+	for i, fu := range it.FollowUps {
+		if fu.ValidUntil.After(now) {
+			it.Headline, it.Lead, it.Detail = fu.Headline, fu.Lead, fu.Detail
+			it.ValidUntil, it.ValidityBasis = fu.ValidUntil, validity.BasisStated
+			it.KeyDate = fu.KeyDate
+			if rest := it.FollowUps[i+1:]; len(rest) > 0 {
+				it.FollowUps = rest
+			} else {
+				it.FollowUps = nil
+			}
+			return
+		}
+	}
+}
+
+// later returns the later of cur and t. A nil cur counts as earlier.
+func later(cur *time.Time, t time.Time) *time.Time {
+	if cur != nil && !t.After(*cur) {
+		return cur
+	}
+	return &t
 }
 
 func countVerified(items []store.Item) int {

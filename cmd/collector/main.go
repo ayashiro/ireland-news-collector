@@ -85,4 +85,7 @@ type emptyStore struct{}
 
 func (emptyStore) EditionExists(context.Context, string) (bool, error)          { return false, nil }
 func (emptyStore) RecentEditions(context.Context, int) ([]store.Edition, error) { return nil, nil }
-func (emptyStore) CreateEdition(context.Context, store.Edition) error           { return nil }
+func (emptyStore) ActiveEditions(context.Context, time.Time) ([]store.Edition, error) {
+	return nil, nil
+}
+func (emptyStore) CreateEdition(context.Context, store.Edition) error { return nil }

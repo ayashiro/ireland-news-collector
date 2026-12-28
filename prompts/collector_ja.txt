@@ -35,6 +35,20 @@
 - （なし）
 {{- end}}
 
+いま一覧に表示中の記事（A1 などは参照番号）:
+{{- if .Active}}
+{{- range .Active}}
+- {{.Ref}} [{{.Until}} まで表示] {{.Headline}}: {{.Lead}}
+{{- end}}
+{{- else}}
+- （なし）
+{{- end}}
+
+表示中の記事との重複をなくすルール:
+- 同じ事業者・同じサービスの同じ時期の話題は、1件だけ表示されるようにする。事業者が違えば別の話題とする（例: 鉄道とダブリンバス）。
+- 表示中の記事に新しい事実（日付・内容の変更、中止、延長など）が出たら、最新の内容で項目を作り、replaces に置き換える記事の参照番号を書く。新しい事実がなければ項目を作らない。
+- 表示中の記事どうしが同じ話題なら、duplicates に、消すほうを ref、残すほうを keep として書く。内容が新しく詳しいほうを残す。迷ったら書かない。
+
 各項目のフィールド:
 - priority: 1〜4の整数。1が最も重要（生活に直接影響する気象警報・交通の運休など）、4が最も軽い話題。
 - category: weather_warning / transport / living / visa / event / other のいずれか。
@@ -43,12 +57,31 @@
 - headline: 15文字以内の短い見出し。
 - lead: 要点を1文で、55文字以内。headline と続けて読める内容にする。
 - detail: lead の続きとして読める補足や背景、読者が取るべき対応を125文字以内。lead と同じ内容を繰り返さない。
-- validUntil: ダブリン時間の "YYYY-MM-DD" または "YYYY-MM-DDTHH:MM"。その情報が読者に役立つ最後の日（申込締切日、イベント最終日、運休終了日など）。気象警報などで終了時刻がある場合は時刻まで含める。記事に期限が書かれていなくても内容から必ず推定して返す。「金曜まで」「今週末まで」などの相対表現は記事の公開日を基準に具体的な日付へ直す。
-- validityBasis: 記事に期限が明記されていれば "stated"、内容からの推定なら "estimated"。
+- keyDate: 読者が日付を見て行動するための、記事に明記された日付。画面にそのまま表示される。次の kind から1つ選ぶ。
+  - deadline: 申込・支払い・提出などの締切日。end に締切日を書く。
+  - closure: 窓口・店舗・施設などの休業期間。start と end を書く。
+  - disruption: 運休・ストライキ・工事・断水などの期間。start と end を書く。
+  - event: イベントやセールの開催期間。start と end を書く。
+  - alert: 気象警報の有効期間。start と end を時刻まで書く。
+  - effective: 新しい料金や制度が始まる日。start だけを書く。
+- keyDate のルール:
+  - headline で伝える事柄そのものの日付だけを書く。記事に出てくる別の事柄の日付や、「年末年始が終わる日」のような推測の日付は書かない。
+  - 日付が記事に明記されていないとき、または当てはまる kind がないときは null にする。迷ったら null にする。
+  - 休業期間や開催期間の最終日は締切ではない。deadline にしない。
+  - start と end は両端を含む。1日だけなら同じ日付を書く。形式はダブリン時間の "YYYY-MM-DD"、時刻が明記されていれば "YYYY-MM-DDTHH:MM"。
+  - keyDate に書いた日付は、lead または detail にも「12月25日〜29日」のように数字で必ず書く。「金曜まで」などの相対表現は、記事の公開日を基準に具体的な日付へ直す。
+  - 例: 銀行の窓口が12月25日から29日まで休業する記事は {"kind":"closure","start":"2026-12-25","end":"2026-12-29"} とする。1月1日とは書かない。
+- followUps: 同じ話題で、日付ごとに内容が変わる場合の2つ目以降の時期。早い順に最大3件。なければ空の配列。
+  - 項目本体には、まだ終わっていない最初の時期だけを書く。本体の時期が終わると、次の時期に自動で切り替わる。
+  - 各要素は headline, lead, detail, keyDate を持ち、文字数と keyDate のルールは項目本体と同じ。keyDate の end は必須。
+  - 例: 鉄道が12月25日〜26日に全便運休し、12月31日〜1月1日に特別ダイヤで走る場合、本体に25日〜26日の運休、followUps に31日〜1日の特別ダイヤを書く。
+- replaces: この項目で置き換える表示中の記事の参照番号の配列。なければ空の配列。
+- validUntil: この話題を一覧から外す日の目安。画面には表示しない。ダブリン時間の "YYYY-MM-DD" または "YYYY-MM-DDTHH:MM"。keyDate に end があれば同じ値にする。なければ、読者に役立つ最後の日を内容から推定する。
+- validityBasis: validUntil が記事に明記されていれば "stated"、推定なら "estimated"。
 
 出力フォーマット（厳守）:
 最初に1文で検索結果の概要を述べ、続けて次の形のJSONオブジェクトを ```json コードブロックで出力する。
 
 ```json
-{"items":[{"priority":1,"category":"transport","source":"RTÉ","url":"https://...","headline":"...","lead":"...","detail":"...","validUntil":"2026-12-25","validityBasis":"stated"}]}
+{"items":[{"priority":1,"category":"transport","source":"RTÉ","url":"https://...","headline":"...","lead":"...","detail":"...","keyDate":{"kind":"disruption","start":"2026-12-24","end":"2026-12-25"},"validUntil":"2026-12-25","validityBasis":"stated","followUps":[{"headline":"...","lead":"...","detail":"...","keyDate":{"kind":"disruption","start":"2026-12-31","end":"2027-01-01"}}],"replaces":["A2"]}],"duplicates":[{"ref":"A5","keep":"A3"}]}
 ```
